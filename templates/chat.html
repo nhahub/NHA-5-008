@@ -951,6 +951,19 @@
       box-shadow: 0 0 0 2px var(--c-terracotta-subtle);
     }
 
+    .chat-attachment {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      margin: 8px 0 0;
+      padding: 8px 10px;
+      background: var(--c-papyrus-card);
+      border: 1px solid var(--c-limestone);
+      border-radius: var(--radius-sm);
+    }
+    .chat-attachment img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; border: 1px solid var(--c-limestone-border); }
+    .chat-attachment button { margin-left: auto; }
+
     .composer-tags-row {
       display: flex;
       gap: 8px;
@@ -1605,6 +1618,7 @@
         <div class="chat-main">
           <div class="chat-header">
             <h3><span>𓁐</span> Ancient Egyptian AI Scribe</h3>
+            <span id="chatHistoryStatus" style="font-size:0.72rem; color:var(--c-limestone);">History: 0 turns</span>
             <button class="btn btn-outline" style="color: var(--c-papyrus); border-color: rgba(255,255,255,0.3); font-size: 0.8rem; padding: 5px 12px;" onclick="resetChat()">
               ↺ New Session
             </button>
@@ -1617,8 +1631,15 @@
           </div>
 
           <form id="chatForm" class="chat-composer">
+            <div id="chatAttachment" class="chat-attachment">
+              <img id="chatAttachmentPreview" alt="Attached image preview">
+              <div><strong id="chatAttachmentName">Image attached</strong><br><small id="chatAttachmentMeta">Ready for Groq vision analysis</small></div>
+              <button id="removeChatImageBtn" class="btn btn-outline" type="button" style="padding:4px 8px;">✕</button>
+            </div>
             <div class="composer-row">
               <textarea id="chatInput" class="composer-input" rows="2" placeholder="Ask about ancient signs, meanings, grammar, or paste an image with Ctrl+V…"></textarea>
+              <input id="chatImageInput" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+              <button id="attachChatImageBtn" class="btn btn-outline" type="button" title="Attach image">🖼️</button>
               <button id="sendChatBtn" class="btn btn-primary" type="submit" style="height: 48px; padding: 0 20px;">
                 Send ➔
               </button>
@@ -1851,6 +1872,7 @@
     const chatMessages = document.getElementById('chatMessages');
     const chatForm = document.getElementById('chatForm');
     const chatInput = document.getElementById('chatInput');
+    const chatHistoryStatus = document.getElementById('chatHistoryStatus');
     const activeTagsContainer = document.getElementById('activeTagsContainer');
     const addTagInput = document.getElementById('addTagInput');
     const chatImageContextStatus = document.getElementById('chatImageContextStatus');
@@ -2313,8 +2335,65 @@
       }
     });
 
+    const chatImageInput = document.getElementById('chatImageInput');
+    const attachChatImageBtn = document.getElementById('attachChatImageBtn');
+    const chatAttachment = document.getElementById('chatAttachment');
+    const chatAttachmentPreview = document.getElementById('chatAttachmentPreview');
+    const chatAttachmentName = document.getElementById('chatAttachmentName');
+    const chatAttachmentMeta = document.getElementById('chatAttachmentMeta');
+    const removeChatImageBtn = document.getElementById('removeChatImageBtn');
+    let chatImageDataUrl = '';
+    let chatImageFile = null;
+    attachChatImageBtn.addEventListener('click', () => chatImageInput.click());
+    chatImageInput.addEventListener('change', () => {
+      const file = chatImageInput.files && chatImageInput.files[0];
+      if (file) prepareChatImage(file);
+    });
+    chatInput.addEventListener('paste', (event) => {
+      const item = [...(event.clipboardData?.items || [])].find(entry => entry.type.startsWith('image/'));
+      if (item) prepareChatImage(item.getAsFile());
+    });
+    removeChatImageBtn.addEventListener('click', clearChatImage);
+
+    function prepareChatImage(file) {
+      if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        showToast('Please attach a JPG, PNG, or WebP image.', 'warning');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        chatImageDataUrl = reader.result;
+        chatImageFile = file;
+        chatAttachmentPreview.src = chatImageDataUrl;
+        chatAttachmentName.textContent = file.name || 'Attached image';
+        chatAttachmentMeta.textContent = `${(file.size / 1024).toFixed(1)} KB · ready for Groq vision analysis`;
+        chatAttachment.style.display = 'flex';
+        attachChatImageBtn.textContent = '🖼️✓';
+        attachChatImageBtn.title = `Attached: ${file.name}`;
+        showToast('Image attached for general Groq vision analysis.', 'info');
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function clearChatImage() {
+      chatImageDataUrl = '';
+      chatImageFile = null;
+      chatImageInput.value = '';
+      chatAttachmentPreview.removeAttribute('src');
+      chatAttachment.style.display = 'none';
+      attachChatImageBtn.textContent = '🖼️';
+      attachChatImageBtn.title = 'Attach image';
+    }
+
     async function sendChat(question) {
-      appendChatBubble('user', question);
+      const userBubble = appendChatBubble('user', question);
+      if (chatImageDataUrl) {
+        const image = document.createElement('img');
+        image.src = chatImageDataUrl;
+        image.alt = 'Attached image';
+        image.style.cssText = 'display:block;max-width:220px;max-height:180px;object-fit:contain;border-radius:8px;margin-top:8px;';
+        userBubble.appendChild(image);
+      }
       const submitBtn = document.getElementById('sendChatBtn');
       submitBtn.disabled = true;
 
@@ -2325,7 +2404,8 @@
           message: question,
           history: state.chatHistory.slice(-10),
           glyph_codes: state.detectedCodes.slice(0, 6),
-          image_context: state.imageContext || ''
+          image_context: state.imageContext || '',
+          image_data_url: chatImageDataUrl
         };
 
         const res = await fetch('/chat', {
@@ -2338,7 +2418,37 @@
         if (!res.ok) throw new Error(data.detail || 'Chatbot request failed.');
 
         loadingBubble.remove();
+        clearChatImage();
         const replyBubble = appendChatBubble('assistant', data.response);
+
+        if (Array.isArray(data.sources) && data.sources.length) {
+          const evidence = document.createElement('div');
+          evidence.className = 'bubble-meta';
+          const sourceLines = data.sources.slice(0, 4).map((source) => {
+            const label = source.source || source.id || 'Source';
+            const url = source.url ? ` <a href="${source.url}" target="_blank" rel="noopener">↗</a>` : '';
+            const page = source.page ? ` · page ${source.page}` : '';
+            return `<div>[${escapeHtml(source.tag || 'S')}] ${escapeHtml(label)}${page}${url}</div>`;
+          }).join('');
+          evidence.innerHTML = `<div><strong>Resources used</strong></div><div style="margin-top:4px">${sourceLines}</div>`;
+          replyBubble.appendChild(evidence);
+        }
+        if (Array.isArray(data.suggestions) && data.suggestions.length) {
+          const suggestions = document.createElement('div');
+          suggestions.className = 'bubble-meta';
+          suggestions.innerHTML = `<strong>Try next</strong><div style="margin-top:4px">${data.suggestions.map(escapeHtml).join('<br>')}</div>`;
+          replyBubble.appendChild(suggestions);
+        }
+        const retrievalPanel = document.createElement('details');
+        retrievalPanel.className = 'bubble-meta';
+        const evidence = Array.isArray(data.retrieved_evidence) ? data.retrieved_evidence : [];
+        const evidenceRows = evidence.map((item) => {
+          const link = item.url ? ` <a href="${item.url}" target="_blank" rel="noopener">↗</a>` : '';
+          const page = item.page ? ` · page ${item.page}` : '';
+          return `<div style="margin:6px 0"><strong>[${escapeHtml(item.tag)}] ${escapeHtml(item.source)}</strong>${page}${link}<br><span>${escapeHtml(item.excerpt || 'No excerpt available.')}</span></div>`;
+        }).join('');
+        retrievalPanel.innerHTML = `<summary>Resources used · ${evidence.length} result(s)</summary>${evidenceRows || '<div style="margin-top:6px">No direct evidence was retrieved.</div>'}`;
+        replyBubble.appendChild(retrievalPanel);
 
         // Add audio speech synthesis trigger button
         const audioBtn = document.createElement('button');
@@ -2378,6 +2488,7 @@
         state.chatHistory.push({ role: 'user', content: question });
         state.chatHistory.push({ role: 'assistant', content: data.response.slice(0, 2000) });
         if (state.chatHistory.length > 20) state.chatHistory.splice(0, state.chatHistory.length - 20);
+        chatHistoryStatus.textContent = `History: ${Math.floor(state.chatHistory.length / 2)} turn(s)`;
 
       } catch (err) {
         loadingBubble.className = 'chat-bubble system';
@@ -2399,6 +2510,7 @@
 
     function resetChat() {
       state.chatHistory = [];
+      chatHistoryStatus.textContent = 'History: 0 turns';
       chatMessages.innerHTML = `
         <div class="chat-bubble system">
           Conversation cleared. Session restarted.
